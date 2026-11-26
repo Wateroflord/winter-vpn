@@ -72,7 +72,8 @@ class Engine extends ChangeNotifier {
 
   String? get cliPath {
     final candidates = <String>[
-      if (Platform.environment['ProgramFiles'] != null) '${Platform.environment['ProgramFiles']}\\Winter VPN\\winter-vpn-cli.exe',
+      for (final v in ['ProgramW6432', 'ProgramFiles'])
+        if (Platform.environment[v] != null) '${Platform.environment[v]}\\Winter VPN\\winter-vpn-cli.exe',
       '${File(Platform.resolvedExecutable).parent.path}\\engine\\winter-vpn-cli.exe',
     ];
     for (final c in candidates) {

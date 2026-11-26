@@ -192,14 +192,22 @@ jobs:
         timeout-minutes: 10
         run: |
           $ErrorActionPreference = 'Stop'
-          function Fail($m) { echo "::error title=Winter VPN on Windows::$m"; Get-Service WinterVPN -ErrorAction SilentlyContinue | Format-List | Out-Host; exit 1 }
+          function Fail($m) {
+            echo "::error title=Winter VPN on Windows::$m"
+            Get-Service WinterVPN -ErrorAction SilentlyContinue | Format-List | Out-Host
+            $log = "$env:LOCALAPPDATA\Programs\Winter VPN\vpn-setup.log"
+            if (Test-Path $log) { echo '--- vpn-setup.log'; Get-Content $log | Out-Host }
+            foreach ($d in @("$env:ProgramW6432\Winter VPN", "${env:ProgramFiles(x86)}\Winter VPN")) { if (Test-Path $d) { echo "--- $d"; Get-ChildItem $d | Out-Host } }
+            $ev = "$env:ProgramData\Winter VPN"; if (Test-Path $ev) { Get-ChildItem $ev -Recurse | Out-Host }
+            exit 1
+          }
           function Run($file, $argv) { $p = Start-Process $file -ArgumentList $argv -PassThru; $null = $p.Handle; $p.WaitForExit(); return $p.ExitCode }
           $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
           $code = Run 'dist\Winter-VPN-Setup.exe' $silent
           if ($code -ne 0) { Fail "установщик завершился с кодом $code" }
           $app = "$env:LOCALAPPDATA\Programs\Winter VPN"
           foreach ($f in @("$app\winter_vpn.exe", "$app\vpn-setup.cmd", "$app\engine\winter-vpn-service.exe", "$app\engine\wintun.dll")) { if (-not (Test-Path $f)) { Fail "нет файла $f" } }
-          $pf = "$env:ProgramFiles\Winter VPN"
+          $pf = "$env:ProgramW6432\Winter VPN"
           foreach ($f in @("$pf\winter-vpn-service.exe", "$pf\winter-vpn-cli.exe", "$pf\wintun.dll")) { if (-not (Test-Path $f)) { Fail "движок не скопирован в Program Files: нет $f" } }
           $svc = Get-Service WinterVPN -ErrorAction SilentlyContinue
           if (-not $svc) { Fail "служба WinterVPN не установлена" }
