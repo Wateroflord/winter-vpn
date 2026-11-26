@@ -8,13 +8,17 @@ import 'theme.dart';
 
 const buildNumber = String.fromEnvironment('BUILD', defaultValue: 'dev');
 
-/// Ссылка wintervpn://join?key=..., с которой открыли приложение (из Winter Chat или браузера).
-String? startupInvite;
+/// Ссылка wintervpn://join?key=..., с которой открыли приложение (приглашение из панели сервера или чата).
+InviteData? startupInvite;
+
+/// Открыли ссылкой wintervpn://connect — просто включить VPN.
+bool startupConnect = false;
 
 Future<void> main(List<String> args) {
   for (final a in args) {
-    final k = Invite.parse(a);
-    if (k != null) startupInvite = k;
+    final inv = Invite.parseFull(a);
+    if (inv != null) startupInvite = inv;
+    if (a.startsWith('wintervpn://connect')) startupConnect = true;
   }
   return runWinterApp(repo: 'winter-vpn', appName: 'Winter VPN', body: _main);
 }

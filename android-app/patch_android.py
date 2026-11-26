@@ -56,8 +56,28 @@ patch(MAIN / "AndroidManifest.xml", [
      '                <action android:name="android.intent.action.VIEW" />\n'
      '                <category android:name="android.intent.category.DEFAULT" />\n'
      '                <category android:name="android.intent.category.BROWSABLE" />\n'
-     '                <data android:scheme="wintervpn" />\n'
+     '                <data android:scheme="wintervpn" android:host="join" />\n'
+     '                <data android:scheme="wintervpn" android:host="open" />\n'
      '            </intent-filter>'),
+    # wintervpn://connect — включить VPN без окна (кнопка «Включить Winter VPN» в Winter Chat).
+    ('                <action android:name="com.tailscale.ipn.DISCONNECT_VPN" />\n'
+     '                <category android:name="android.intent.category.DEFAULT" />\n'
+     '            </intent-filter>',
+     '                <action android:name="com.tailscale.ipn.DISCONNECT_VPN" />\n'
+     '                <category android:name="android.intent.category.DEFAULT" />\n'
+     '            </intent-filter>\n'
+     '            <intent-filter>\n'
+     '                <action android:name="android.intent.action.VIEW" />\n'
+     '                <category android:name="android.intent.category.DEFAULT" />\n'
+     '                <category android:name="android.intent.category.BROWSABLE" />\n'
+     '                <data android:scheme="wintervpn" android:host="connect" />\n'
+     '            </intent-filter>'),
+])
+patch(JAVA / "AutomationActivity.kt", [
+    ('      IPNReceiver.INTENT_DISCONNECT_VPN -> UninitializedApp.get().stopVPN()\n',
+     '      IPNReceiver.INTENT_DISCONNECT_VPN -> UninitializedApp.get().stopVPN()\n'
+     '      // Winter VPN: ссылка wintervpn://connect из Winter Chat.\n'
+     '      Intent.ACTION_VIEW -> if (intent?.data?.host == "connect") connect()\n'),
 ])
 patch(JAVA / "MainActivity.kt", [
     ("    pendingDeepLink = deepLinkUri(intent)\n",

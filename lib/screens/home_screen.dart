@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,7 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../engine.dart';
 import '../invite.dart';
-import '../main.dart' show buildNumber, startupInvite;
+import '../main.dart' show buildNumber, startupConnect, startupInvite;
 import '../theme.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -53,14 +56,22 @@ class _HomeScreenState extends State<HomeScreen> {
       startupInvite = null;
       WidgetsBinding.instance.addPostFrameCallback((_) => _confirmInvite(inv));
     }
+    // Открыли ссылкой wintervpn://connect (кнопка «Включить Winter VPN» в чате).
+    if (startupConnect && _engine.state == VpnState.stopped && !_engine.busy) {
+      startupConnect = false;
+      _run(_engine.connect);
+    } else if (startupConnect && _engine.state == VpnState.running) {
+      startupConnect = false;
+    }
   }
 
   bool _waitingLogin = false;
 
-  Future<void> _run(Future<void> Function() f, {String? ok}) async {
+  Future<bool> _run(Future<void> Function() f, {String? ok}) async {
     try {
       await f();
       if (ok != null && mounted) toast(context, ok);
+      return true;
     } catch (e) {
       if (mounted) {
         showDialog<void>(
@@ -72,17 +83,24 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         );
       }
+      return false;
     }
   }
 
-  Future<void> _confirmInvite(String key) async {
-    final inNetwork = _engine.state == VpnState.running || _engine.state == VpnState.stopped;
+  bool get _inNetwork => _engine.state == VpnState.running || _engine.state == VpnState.stopped;
+
+  /// Открыли ссылкой-приглашением.
+  Future<void> _confirmInvite(InviteData inv) async {
+    if (_inNetwork) {
+      await _acceptInvite(inv); // уже в сети — сразу включить и открыть чат
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Войти в сеть друга?'),
-        content: Text(inNetwork
-            ? 'Тебя пригласили в сеть Winter VPN. Этот компьютер выйдет из текущей сети «${_engine.networkName}» и войдёт в новую.'
+        content: Text(inv.chatLink != null
+            ? 'Тебя пригласили в сеть Winter VPN и в Winter Chat. Войти? Потом сам откроется чат.'
             : 'Тебя пригласили в сеть Winter VPN. Войти?'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
@@ -90,12 +108,46 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
-    if (ok == true) await _run(() => _engine.join(key), ok: 'Готово! Ты в сети Winter VPN');
+    if (ok == true) await _acceptInvite(inv);
+  }
+
+  /// Войти в сеть по приглашению и, если оно «на всё», открыть Winter Chat.
+  Future<void> _acceptInvite(InviteData inv) async {
+    if (_inNetwork) {
+      if (_engine.state == VpnState.stopped && !await _run(_engine.connect)) return;
+      if (inv.chatLink != null) {
+        await _openChat(inv);
+      } else if (mounted) {
+        toast(context, 'Ты уже в сети «${_engine.networkName}». Чтобы войти в другую — меню ⋮ → «Выйти из сети», потом открой приглашение снова.');
+      }
+      return;
+    }
+    if (!await _run(() => _engine.join(inv.key), ok: 'Готово! Ты в сети Winter VPN')) return;
+    if (inv.chatLink != null) await _openChat(inv);
+  }
+
+  Future<void> _openChat(InviteData inv) async {
+    var opened = false;
+    try {
+      opened = await launchUrl(inv.chatLink!, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (opened || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Поставь Winter Chat'),
+        content: SelectableText(
+          'Winter Chat не установлен. Поставь его через Winter Hub и при регистрации впиши:\n\n'
+          'Адрес сервера: ${inv.chat}${inv.code.isEmpty ? '' : '\nКод регистрации: ${inv.code}'}',
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('ОК'))],
+      ),
+    );
   }
 
   Future<void> _joinDialog() async {
     final c = TextEditingController();
-    final key = await showDialog<String>(
+    final inv = await showDialog<InviteData>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Войти по приглашению'),
@@ -121,7 +173,7 @@ class _HomeScreenState extends State<HomeScreen> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
           FilledButton(
             onPressed: () {
-              final k = Invite.parse(c.text);
+              final k = Invite.parseFull(c.text);
               if (k == null) {
                 toast(ctx, 'Не вижу код — он начинается с tskey-auth-');
                 return;
@@ -133,7 +185,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
-    if (key != null) await _run(() => _engine.join(key), ok: 'Готово! Ты в сети Winter VPN');
+    if (inv != null) await _acceptInvite(inv);
   }
 
   Future<void> _create() async {
@@ -606,6 +658,9 @@ class _InviteDialogState extends State<InviteDialog> {
   final _c = TextEditingController();
   String? _key;
 
+  /// На этом ПК работает сервер Winter Chat — тогда лучше приглашать из его панели (VPN + чат одной ссылкой).
+  bool _chatServer = false;
+
   @override
   void initState() {
     super.initState();
@@ -613,7 +668,47 @@ class _InviteDialogState extends State<InviteDialog> {
       final k = p.getString('invite_key');
       if (k != null && mounted) setState(() => _key = k);
     });
+    _checkChatServer();
   }
+
+  Future<void> _checkChatServer() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.getUrl(Uri.parse('http://127.0.0.1:8090/api/wc/info'));
+      final res = await req.close().timeout(const Duration(seconds: 3));
+      final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
+      if (body.contains('winter-chat') && mounted) setState(() => _chatServer = true);
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Widget _chatServerNote() => Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: W.good.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: W.good.withValues(alpha: 0.4)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'На этом компьютере работает сервер Winter Chat. Приглашение сразу в VPN и в чат (одна ссылка: '
+              'друг входит в сеть, и сам открывается чат с адресом и кодом) — в панели сервера.',
+              style: TextStyle(color: W.good),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: () => launchUrl(Uri.parse('http://localhost:8090'), mode: LaunchMode.externalApplication),
+              icon: const Icon(Icons.open_in_browser, size: 18),
+              label: const Text('Открыть панель сервера'),
+            ),
+          ],
+        ),
+      );
 
   @override
   void dispose() {
@@ -640,7 +735,14 @@ class _InviteDialogState extends State<InviteDialog> {
       content: SizedBox(
         width: 520,
         child: SingleChildScrollView(
-          child: key == null ? _create() : _share(key),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_chatServer) _chatServerNote(),
+              key == null ? _create() : _share(key),
+            ],
+          ),
         ),
       ),
       actions: [
