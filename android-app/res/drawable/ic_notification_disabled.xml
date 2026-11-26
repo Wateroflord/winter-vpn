@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Winter VPN: снежинка (значок уведомлений и плитки) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+  <path
+      android:pathData="M12.00,12.00 L12.00,2.50 M12.00,5.60 L9.60,3.60 M12.00,5.60 L14.40,3.60 M12.00,12.00 L20.23,7.25 M17.54,8.80 L18.07,5.72 M17.54,8.80 L20.47,9.88 M12.00,12.00 L20.23,16.75 M17.54,15.20 L20.47,14.12 M17.54,15.20 L18.07,18.28 M12.00,12.00 L12.00,21.50 M12.00,18.40 L14.40,20.40 M12.00,18.40 L9.60,20.40 M12.00,12.00 L3.77,16.75 M6.46,15.20 L5.93,18.28 M6.46,15.20 L3.53,14.12 M12.00,12.00 L3.77,7.25 M6.46,8.80 L3.53,9.88 M6.46,8.80 L5.93,5.72"
+      android:strokeColor="#FFFFFFFF"
+      android:strokeAlpha="0.45"
+      android:strokeWidth="1.8"
+      android:strokeLineCap="round"/>
+</vector>

@@ -1,0 +1,263 @@
+# Сборка Winter VPN:
+#   engine  — движок для Windows (служба WinterVPN) из открытого кода Tailscale + наши правки (engine/patch_engine.py)
+#   android — приложение для Android из открытого кода Tailscale для Android + ребрендинг (android-app/patch_android.py)
+#   windows — приложение для Windows (Flutter) + установщик, с проверкой на настоящей Windows
+#   release — выпуск с APK и Setup.exe
+name: Build Winter VPN
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Выпустить релиз (выключи, чтобы только проверить сборку)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  # Версии исходников Tailscale (обновлять осознанно: правки проверяются, сборка скажет, если код поменялся).
+  TS_VERSION: v1.106.1
+  TS_ANDROID_REF: 0a7686abf190c2d950287cac71f4b3f711e1f3b4 # release-branch/1.106
+  FLUTTER_VERSION: '3.47.9'
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tailscale sources
+        run: git clone -q --depth 1 -b "$TS_VERSION" https://github.com/tailscale/tailscale ts
+      - name: Winter VPN patches
+        run: python3 engine/patch_engine.py ts
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ts/go.mod
+          cache: false
+      - name: Build engine (Windows x64)
+        working-directory: ts
+        run: |
+          set -e
+          VER="${TS_VERSION#v}"
+          LDF="-s -w -X tailscale.com/version.longStamp=${VER}-winter -X tailscale.com/version.shortStamp=${VER}"
+          export GOOS=windows GOARCH=amd64 CGO_ENABLED=0
+          go build -trimpath -ldflags "$LDF" -o ../out/winter-vpn-service.exe ./cmd/tailscaled
+          # Без консольного окна: приложение опрашивает движок каждые 2 секунды.
+          go build -trimpath -ldflags "$LDF -H windowsgui" -o ../out/winter-vpn-cli.exe ./cmd/tailscale
+          cp LICENSE ../out/Tailscale-LICENSE.txt
+      - name: Wintun driver (from wintun.net, checksum from Tailscale sources)
+        run: |
+          set -e
+          WV=$(grep -oE 'Version\s*=\s*"[^"]+"' ts/tsconst/wintun/wintun.go | grep -oE '"[^"]+"' | tr -d '"')
+          SUM=$(grep -oE 'SHA256\s*=\s*"[0-9a-f]+"' ts/tsconst/wintun/wintun.go | grep -oE '[0-9a-f]{64}')
+          echo "wintun $WV $SUM"
+          curl -fsSL -o wintun.zip "https://www.wintun.net/builds/wintun-$WV.zip"
+          echo "$SUM  wintun.zip" | sha256sum -c -
+          unzip -q wintun.zip
+          cp wintun/bin/amd64/wintun.dll out/
+          cp wintun/LICENSE.txt out/Wintun-LICENSE.txt
+      - name: Engine version
+        run: |
+          # Меняется при обновлении Tailscale или наших правок — тогда установщик переустановит службу.
+          echo "${TS_VERSION#v}-$(sha1sum engine/patch_engine.py | cut -c1-8)" > out/VERSION.txt
+          cat out/VERSION.txt
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: out/*
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shared CI tools (winter-hub/ci)
+        uses: actions/checkout@v4
+        with:
+          repository: Wateroflord/winter-hub
+          path: .winter
+          sparse-checkout: /ci/
+          sparse-checkout-cone-mode: false
+      - name: Tailscale for Android sources
+        run: |
+          set -e
+          mkdir ta && cd ta
+          git init -q
+          git remote add origin https://github.com/tailscale/tailscale-android
+          git fetch -q --depth 1 origin "$TS_ANDROID_REF"
+          git checkout -q FETCH_HEAD
+      - name: Winter VPN patches (name, icon, Russian, invite links)
+        working-directory: ta
+        run: python3 ../android-app/patch_android.py ../android-app ${{ github.run_number }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ta/go.mod
+          cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build Go library (libtailscale)
+        working-directory: ta
+        run: |
+          set -o pipefail
+          make libtailscale 2>&1 | tee ../go-build.txt || { python3 ../.winter/ci/annotate.py ../go-build.txt go; exit 1; }
+      - name: Build APK
+        working-directory: ta/android
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon assembleRelease 2>&1 | tee ../../build.txt || { python3 ../../.winter/ci/annotate.py ../../build.txt build; exit 1; }
+          ls -la build/outputs/apk/release/
+      - name: Sign APK
+        env:
+          WINTER_SIGNING: ${{ secrets.WINTER_SIGNING }}
+          WINTER_REQUIRE_KEY: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && '1' || '' }}
+        run: |
+          set -e
+          mkdir -p dist
+          apk=$(ls ta/android/build/outputs/apk/release/*.apk | head -1)
+          cp "$apk" dist/Winter-VPN.apk
+          python3 .winter/ci/sign_apk.py dist/Winter-VPN.apk
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/Winter-VPN.apk
+
+  windows:
+    needs: engine
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shared CI tools (winter-hub/ci)
+        uses: actions/checkout@v4
+        with:
+          repository: Wateroflord/winter-hub
+          path: .winter
+          sparse-checkout: /ci/
+          sparse-checkout-cone-mode: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Create Windows project
+        shell: bash
+        run: |
+          flutter create --project-name winter_vpn --org com.winterhub --platforms windows .
+          rm -f test/widget_test.dart
+          python tools/patch_windows.py
+          flutter pub get
+          dart run flutter_launcher_icons -f icons_windows.yaml || true
+      - name: Analyze and test
+        shell: bash
+        run: |
+          rc=0
+          flutter analyze --no-fatal-infos --no-fatal-warnings > analyze.txt 2>&1 || rc=$?
+          cat analyze.txt
+          python3 .winter/ci/annotate.py analyze.txt "analyze"
+          [ $rc -eq 0 ] || exit $rc
+          set -o pipefail
+          flutter test 2>&1 | tee test.txt || { python3 .winter/ci/annotate.py test.txt "tests"; exit 1; }
+      - name: Build Windows app
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter build windows --release --dart-define=BUILD=${{ github.run_number }} \
+            --build-number=${{ github.run_number }} --build-name=1.0.${{ github.run_number }} 2>&1 | tee build.txt \
+            || { python3 .winter/ci/annotate.py build.txt "windows"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine
+          path: build/windows/x64/runner/Release/engine
+      - name: Build installer
+        shell: pwsh
+        env:
+          BUILD_NO: ${{ github.run_number }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc tools\installer.iss
+          if ($LASTEXITCODE -ne 0) { echo "::error title=installer::Inno Setup failed"; exit 1 }
+      - name: Check on Windows (install, service, engine answers, uninstall)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Fail($m) { echo "::error title=Winter VPN on Windows::$m"; Get-Service WinterVPN -ErrorAction SilentlyContinue | Format-List | Out-Host; exit 1 }
+          function Run($file, $argv) { $p = Start-Process $file -ArgumentList $argv -PassThru; $null = $p.Handle; $p.WaitForExit(); return $p.ExitCode }
+          $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $code = Run 'dist\Winter-VPN-Setup.exe' $silent
+          if ($code -ne 0) { Fail "установщик завершился с кодом $code" }
+          $app = "$env:LOCALAPPDATA\Programs\Winter VPN"
+          foreach ($f in @("$app\winter_vpn.exe", "$app\vpn-setup.cmd", "$app\engine\winter-vpn-service.exe", "$app\engine\wintun.dll")) { if (-not (Test-Path $f)) { Fail "нет файла $f" } }
+          $pf = "$env:ProgramFiles\Winter VPN"
+          foreach ($f in @("$pf\winter-vpn-service.exe", "$pf\winter-vpn-cli.exe", "$pf\wintun.dll")) { if (-not (Test-Path $f)) { Fail "движок не скопирован в Program Files: нет $f" } }
+          $svc = Get-Service WinterVPN -ErrorAction SilentlyContinue
+          if (-not $svc) { Fail "служба WinterVPN не установлена" }
+          for ($i = 0; $i -lt 30 -and (Get-Service WinterVPN).Status -ne 'Running'; $i++) { Start-Sleep 1 }
+          if ((Get-Service WinterVPN).Status -ne 'Running') { Fail "служба WinterVPN не запустилась" }
+          echo "Служба WinterVPN работает"
+          $json = $null
+          for ($i = 0; $i -lt 30; $i++) {
+            $out = & "$pf\winter-vpn-cli.exe" status --json 2>&1 | Out-String
+            if ($out.Trim().StartsWith('{')) { $json = $out | ConvertFrom-Json; break }
+            Start-Sleep 1
+          }
+          if (-not $json) { Fail "движок не отвечает: $out" }
+          echo "Движок отвечает: BackendState=$($json.BackendState), версия $($json.Version)"
+          if ($json.BackendState -notin @('NeedsLogin', 'NoState', 'Stopped')) { Fail "неожиданное состояние $($json.BackendState)" }
+          if (-not (Test-Path "$env:ProgramData\Winter VPN")) { Fail "нет папки данных %ProgramData%\Winter VPN" }
+          if ((Get-ItemProperty 'HKCU:\Software\Classes\wintervpn\shell\open\command').'(default)' -notlike '*winter_vpn.exe*') { Fail "ссылки wintervpn:// не зарегистрированы" }
+          $ver = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2D7E6830-68F9-413B-9D5B-DE1B041F7366}_is1').DisplayVersion
+          if ($ver -ne "1.0.${{ github.run_number }}") { Fail "в реестре версия '$ver'" }
+          # Повторная установка (обновление из хаба) не ломает службу.
+          $code = Run 'dist\Winter-VPN-Setup.exe' $silent
+          if ($code -ne 0) { Fail "обновление завершилось с кодом $code" }
+          Start-Sleep 3
+          if ((Get-Service WinterVPN).Status -ne 'Running') { Fail "после обновления служба не работает" }
+          echo "Обновление поверх работает"
+          $un = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{2D7E6830-68F9-413B-9D5B-DE1B041F7366}_is1').UninstallString.Trim('"')
+          $null = Run $un $silent
+          for ($i = 0; $i -lt 60 -and (Test-Path "$app\winter_vpn.exe"); $i++) { Start-Sleep 1 }
+          Start-Sleep 3
+          if (Get-Service WinterVPN -ErrorAction SilentlyContinue) { Fail "после удаления осталась служба" }
+          echo "Удаление убирает службу"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Winter-VPN-Setup.exe
+
+  release:
+    needs: [android, windows]
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la dist
+          {
+            echo "**Проще всего ставить через Winter Hub.**"
+            echo
+            echo "- \`Winter-VPN.apk\` — Android"
+            echo "- \`Winter-VPN-Setup.exe\` — Windows (один раз спросит «Разрешить вносить изменения?» — для службы VPN)"
+            echo
+            echo "Winter VPN основан на открытом коде Tailscale (BSD-3-Clause) и Wintun. Это не официальный продукт Tailscale."
+          } > notes.md
+          gh release create "build-${{ github.run_number }}" dist/Winter-VPN.apk dist/Winter-VPN-Setup.exe \
+            -R "${{ github.repository }}" \
+            --title "Winter VPN, сборка ${{ github.run_number }}" --notes-file notes.md --latest

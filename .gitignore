@@ -1,0 +1,12 @@
+/build/
+.dart_tool/
+/windows/
+/android/
+/linux/
+/ios/
+/macos/
+/web/
+.flutter-plugins*
+analyze.txt
+build.txt
+dist/

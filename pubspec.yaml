@@ -1,0 +1,28 @@
+name: winter_vpn
+description: Winter VPN — своя сеть для друзей (Winter Chat, игры по IP, файлы).
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.6.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  winter_core:
+    git:
+      url: https://github.com/Wateroflord/winter-hub.git
+      path: packages/winter_core
+      ref: 2c2002e2c47b0ae344152f53c0a5b309043c9e9d
+  shared_preferences: ^2.3.0
+  url_launcher: ^6.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon/icon.png
