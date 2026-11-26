@@ -122,14 +122,19 @@ jobs:
         run: |
           set -e
           mkdir -p dist
-          apk=$(ls ta/android/build/outputs/apk/release/*.apk | head -1)
-          cp "$apk" dist/Winter-VPN.apk
-          python3 .winter/ci/sign_apk.py dist/Winter-VPN.apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk=$(ls ta/android/build/outputs/apk/release/*-$abi-release*.apk | head -1)
+            [ -n "$apk" ] || { echo "::error title=apk::нет APK для $abi"; exit 1; }
+            cp "$apk" "dist/Winter-VPN-$abi.apk"
+            python3 .winter/ci/sign_apk.py "dist/Winter-VPN-$abi.apk"
+          done
+          # Старое имя = версия для arm64 (почти все телефоны).
+          cp dist/Winter-VPN-arm64-v8a.apk dist/Winter-VPN.apk
           ls -la dist
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: dist/Winter-VPN.apk
+          path: dist/*.apk
 
   windows:
     needs: engine
@@ -261,11 +266,12 @@ jobs:
           {
             echo "**Проще всего ставить через Winter Hub.**"
             echo
-            echo "- \`Winter-VPN.apk\` — Android"
+            echo "- \`Winter-VPN-arm64-v8a.apk\` — почти все телефоны (если не знаешь — бери этот; \`Winter-VPN.apk\` — то же самое)"
+            echo "- \`Winter-VPN-armeabi-v7a.apk\` — очень старые телефоны, \`Winter-VPN-x86_64.apk\` — эмуляторы"
             echo "- \`Winter-VPN-Setup.exe\` — Windows (один раз спросит «Разрешить вносить изменения?» — для службы VPN)"
             echo
             echo "Winter VPN основан на открытом коде Tailscale (BSD-3-Clause) и Wintun. Это не официальный продукт Tailscale."
           } > notes.md
-          gh release create "build-${{ github.run_number }}" dist/Winter-VPN.apk dist/Winter-VPN-Setup.exe \
+          gh release create "build-${{ github.run_number }}" dist/*.apk dist/Winter-VPN-Setup.exe \
             -R "${{ github.repository }}" \
             --title "Winter VPN, сборка ${{ github.run_number }}" --notes-file notes.md --latest

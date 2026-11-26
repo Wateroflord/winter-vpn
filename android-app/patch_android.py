@@ -41,6 +41,10 @@ patch(APP / "build.gradle.kts", [
     ("    minSdk = 26\n", '    minSdk = 26\n    applicationId = "com.winterhub.vpn"\n'),
     ('versionName = getVersionProperty("VERSION_LONG")', f'versionName = "1.0.{BUILD}"'),
     ("lint { warningsAsErrors = true }", "lint {\n    warningsAsErrors = false\n    abortOnError = false\n    checkReleaseBuilds = false\n  }"),
+    # Отдельный APK под каждый тип процессора: вместо одного на 140 МБ — около 40 МБ (как у остальных приложений Winter).
+    ('  flavorDimensions += "version"\n',
+     '  splits {\n    abi {\n      isEnable = true\n      reset()\n      include("arm64-v8a", "armeabi-v7a", "x86_64")\n'
+     '      isUniversalApk = false\n    }\n  }\n\n  flavorDimensions += "version"\n'),
 ])
 
 # 2. Ссылки wintervpn:// в главном окне.
